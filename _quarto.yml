@@ -1,0 +1,12 @@
+project:
+  title: "Long-form music generation with latent diffusion"
+  output-dir: docs
+  render:
+    - long_form_music_presentation.qmd
+
+format:
+  revealjs:
+    theme: solarized
+    incremental: false
+    slide-number: true
+    show-notes: false

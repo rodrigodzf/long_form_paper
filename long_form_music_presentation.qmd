@@ -1,0 +1,319 @@
+---
+title: "Long-form Music Generation with Latent Diffusion"
+format:
+  revealjs: 
+    theme: default
+    transition: slide
+    background-transition: fade
+    highlight-style: github
+    code-line-numbers: true
+    incremental: false
+    slide-number: true
+    show-slide-number: all
+    width: 1280
+    height: 720
+    chalkboard: true
+bibliography: references.bib
+---
+
+## Motivation
+
+![](figures/duration_histogram.png){width="70%" fig-align="center"}
+
+- **Current models**: Trained on 10-30s segments, up to 90s maximum [@evans_fast_2024]
+- **Reality**: Most songs are 150-250s long
+
+::: {.notes}
+Current text-conditioned music generation models are typically trained on relatively short segments, commonly 10 to 30 seconds, with some extending up to 90 seconds. However, as this histogram from a dataset of 600k popular music tracks shows, the majority of real music is much longer. The authors identify 285 seconds, about 4 minutes and 45 seconds, as their target length, as it covers a high percentage 83% of popular music while being computationally feasible.
+:::
+
+## Related Work
+
+
+:::: {.columns}
+
+::: {.column width="50%" style="font-size: 0.7em;"}
+**Autoregressive Approach**
+
+  - MusicGen [@copet_simple_2024] can do longer sequences, but shows only local coherence, no long-term structure
+
+  - **Semantic Tokens:**
+
+    - MusicLM [@agostinelli_musiclm_2023] assumes semantic tokens are needed for structure in AR modelling
+    - Complex 4-stage pipeline: text → semantic tokens → acoustic tokens → waveform
+:::
+
+::: {.column width="50%" style="text-align: center; vertical-align: middle;"}
+![MusicLM](figures/musiclm.png)
+:::
+
+::::
+
+In a nutshell: don't use AR, denoise a fixed-size sequence. Follow up to [@evans_fast_2024] but with a transformer instead of UNet.
+
+[1]: The fixed-size sequence is 285 seconds long, which is the target length for the generated music.
+
+::: {.notes}
+The current state-of-the-art models like MusicGen use autoregressive approaches that can technically generate longer sequences, but they suffer from a critical flaw, they only maintain local coherence. They don't understand the global structure that makes music compelling.
+:::
+
+## Contributions
+
+1. **No semantic tokens required** - structure can emerge from long training contexts
+2. **Full-context generation** - generate entire 4m 45s piece at once
+3. **Highly compressed latents** - 21.5Hz rate vs 43Hz [@evans_fast_2024]
+4. **Variable-length conditioning** - conditioned to generate music of varying lengths (silence included)
+
+::: {.notes}
+The authors' key innovation is a more direct approach. Instead of a complex 4-stage pipeline, they use just 3 stages. Most importantly, they train their model on the full target length - 285 seconds - from the beginning. They argue that by training with sufficiently long temporal contexts, musical structure can emerge naturally without the need for explicit semantic tokens. The highly compressed latent representation at 21.5Hz is crucial for making this computationally feasible.
+:::
+
+# Technical Architecture
+
+## System Overview {.smaller}
+
+:::: {.columns}
+
+::: {.column width="100%"}
+
+**CLAP Text Encoder**
+
+- Contrastive pre-training
+- Only use the text encoder afterwards
+:::
+
+::::
+
+:::: {.columns}
+
+::: {.column width="50%"}
+**Variational Autoencoder**
+
+- 21.5Hz latent rate
+- Continuous latent space (no codebook)
+:::
+
+::: {.column width="50%" style="text-align: center;"}
+![Variational Autoencoder](figures/vae.png)
+:::
+
+::::
+
+:::: {.columns}
+
+::: {.column width="50%"}
+**Diffusion Transformer (DiT)**
+
+- Generates 285 seconds of audio
+:::
+
+::: {.column width="50%" style="text-align: center;"}
+![Diffusion Transformer](figures/dit.png)
+:::
+
+::::
+
+::: {.notes}
+Let's dive into the technical details. The system consists of three main components that work together. The autoencoder handles the challenging task of compressing the raw audio into a manageable representation. The CLAP model provides text conditioning. CLAP is a contrastive model, and has Audio and Text encoders. And the diffusion transformer is the generative core that creates the latent representations from text prompts.
+:::
+
+## Autoencoder {auto-animate="true"}
+
+:::: {.columns}
+
+::: {.column width="50%" .smaller}
+- **Several options**: **DAC**[@kumar_highfidelity_2023], [Oobleck](https://github.com/Harmonai-org/oobleck), SEANet, TAAE
+- **21.5Hz latent rate** - much lower than prior work (40-150Hz)
+- **Losses:**
+  - MSS loss (M/S + L/R channels)
+  - Adversarial loss
+  - KL divergence loss
+:::
+
+::: {.column width="50%" style="text-align: center;" .smaller}
+![DAC-like Encoder/Decoder](figures/dac.png){width="80%"}
+
+```json
+"encoder": {
+            "type": "dac",
+            "config": {
+                "in_channels": 2,
+                "latent_dim": 128,
+                "d_model": 128,
+                "strides": [4, 4, 8, 8]
+            }
+        },
+```
+:::
+::::
+
+
+## Autoencoder {auto-animate="true"}
+
+:::: {.columns}
+
+::: {.column width="50%" .smaller}
+- **Several options**: **DAC**[@kumar_highfidelity_2023], [Oobleck](https://github.com/Harmonai-org/oobleck), SEANet, TAAE
+- **21.5Hz latent rate** - much lower than prior work (40-150Hz)
+- **Losses:**
+  - MSS loss (M/S + L/R channels)
+  - Adversarial loss
+  - KL divergence loss
+:::
+
+::: {.column width="50%" style="text-align: center;" .small}
+![DAC-like Encoder/Decoder](figures/dac.png){width="80%"}
+
+```json
+"decoder": {
+            "type": "dac",
+            "config": {
+                "out_channels": 2,
+                "latent_dim": 64,
+                "channels": 1536,
+                "rates": [8, 8, 4, 4]
+            }
+        },
+```
+:::
+
+::::
+
+
+::: {.notes}
+The autoencoder is crucial to the system's success. Unlike discrete codebook approaches, it uses a continuous latent space. The key innovation is the extremely low latent rate of 21.5Hz - this represents much more aggressive temporal compression than previous work. This compression is essential for making long-context training computationally feasible. The training uses multiple loss functions to ensure high-quality reconstruction while maintaining the variational properties needed for generation.
+:::
+
+## Diffusion Transformer (DiT)
+
+:::: {.columns}
+
+::: {.column width="50%" style="font-size: 0.8em;"}
+
+
+**Cross Attention Conditioning**
+
+  - **Text**: CLAP embeddings via cross-attention
+  - **Timing**: ~~Sinusoidal~~ Integer embeddings
+
+**Global Conditioning (Prepend Mode)**
+
+  - **Timestep**: Sinusoidal embedded current diffusion step
+  - **Timing**: ~~Sinusoidal~~ Integer embeddings
+  - Prepended along the sequence dimension
+  - In the code using AdaLN, not prepend
+:::
+
+::: {.column width="50%" style="text-align: center; vertical-align: middle;"}
+![](figures/dit_cond.png){width="120%"}
+:::
+
+::::
+
+::: {.notes}
+The generative model uses a diffusion transformer architecture rather than the more common U-Net. This choice is motivated by recent successes of transformers in other modalities. The model handles three types of conditioning: text prompts through CLAP embeddings, timing information for variable-length generation, and the current timestep of the diffusion process. The efficiency optimizations are crucial for handling the long sequences.
+:::
+
+## Multi-Stage Training {.smaller}
+
+**Stage 1:** Autoencoder + CLAP training
+
+- Autoencoder: 16k GPU hours
+- CLAP: 3k GPU hours
+
+**Stage 2:** Diffusion model training
+
+- Pre-training: 70k GPU hours on 3m 10s sequences 
+- Fine-tuning: 15k GPU hours on 4m 45s sequences
+
+**Dataset:**
+
+- 806k files, 19.5k hours total
+- Music (66%), sound effects (25%), instrument stems (9%)
+- All data available online
+- Text extraction from metadata
+
+::: {.notes}
+The training process is computationally intensive and follows a multi-stage approach. First, the autoencoder and CLAP models are trained separately. Then the diffusion model undergoes a two-phase training - first pre-training on shorter 3-minute sequences, then fine-tuning to the full target length. This staged approach helps with training stability and computational efficiency. The dataset is substantial and notably, all data is made available online for research purposes.
+:::
+
+## Results: State-of-the-Art Performance
+
+- **approx. 60x faster** at 4m 45s
+- Audio Quality: 4.5/5 vs MusicGen's 2.8/5
+
+::: {.panel-tabset}
+
+### Quant.
+
+![](figures/vs_musicgen.png)
+
+### Qual.
+
+![](figures/qual.png)
+:::
+
+::: {.notes}
+The results are impressive across all metrics. The model significantly outperforms MusicGen, the previous state-of-the-art, on both quantitative metrics like Fréchet distance and qualitative human evaluations. Perhaps most remarkably, it's nearly 1000 times faster at generation - taking only 13 seconds compared to nearly 13 minutes for MusicGen to generate the same length of music. The human evaluation scores show substantial improvements in all aspects, particularly musical structure.
+:::
+
+## Musical Structure Analysis
+
+:::: {.columns}
+
+::: {.column width="50%"}
+- **Real music**: Shows clear intro/verse/chorus patterns
+- **Stable Audio 2**: Captures similar structural patterns (more red sections) 
+- **MusicGen**: Mostly repetitive loops (few red sections)
+:::
+
+::: {.column width="50%" style="text-align: center;"}
+![](figures/ssm.png){width="100%"}
+:::
+
+::::
+
+::: {.notes}
+This slide shows self-similarity matrices that visualize musical structure. Real music shows clear patterns of repetition and development - the red marks indicate sections that repeat later in the song. The authors' model successfully captures these structural patterns, showing that it has learned to create music with coherent long-term organization. In contrast, MusicGen's outputs tend to get stuck in repetitive loops without the kind of developmental structure we see in real music.
+:::
+
+# Conclusion
+
+- **Semantic tokens are not necessary** for long-form structure
+- **Fast generation**: 13s for 4m 45s of music
+- **High quality**: State-of-the-art on all metrics
+- **Variable length**: Can generate any length up to 4m 45s
+- **Open research**: Code and demos publicly available
+
+::: {.notes}
+The key scientific contribution is demonstrating that the complex semantic token pipeline assumed necessary by previous work isn't required. By training with sufficiently long contexts and using extreme compression, musical structure emerges naturally. The practical impact is substantial - the model is not only higher quality but dramatically faster than existing approaches, making it viable for interactive applications.
+:::
+
+## Limitations
+
+- **Computational requirements**: Significant GPU resources needed
+- **Length limit**: Capped at 4m 45s and won't scale nicely because of the transformer
+- **Training data**: Requires large, high-quality datasets
+
+## Open Questions and Critiques
+
+- **Methodological Ambiguity**
+- **Limited Architectural Justification**
+- **Evaluation Scope**
+- **Reproducibility**
+
+::: {.notes}
+
+First, there's some **methodological ambiguity**. The memorization study, for instance, relies on identifying the nearest neighbors in the CLAP embedding space and then confirming via human listening. This is a good first step, but it's inherently subjective. Similarly, the process for preparing text prompts involves using a "random subset of the metadata", but the lack of detail on this randomization process makes it difficult to assess its impact and reproduce the results precisely.
+
+Second, the paper makes several specific **architectural choices without providing ablation studies** to justify them. For example, it introduces a trainable parameter in the Snake activation function, removes the `tanh()` activation from the autoencoder's output, and uses the next-to-last hidden layer of the CLAP encoder. Without ablations, it's unclear how much each of these decisions contributes to the final performance versus being an incidental choice.
+
+Finally, the **scope of the evaluation** could be expanded. The qualitative listening test provides the core evidence for the model's structural coherence, but it was conducted with only 26 expert listeners. The high standard deviations reported in the results suggest that stronger claims would require a larger study. This highlights the challenge of formally evaluating subjective musical qualities.
+
+:::
+
+## Thank You
+
+::: {.notes}
+Thank you for your attention. This work represents a significant step forward in music generation, showing that with the right architectural choices and training approach, we can generate long-form, structured music efficiently and at high quality. I'd be happy to take any questions about the technical details or implications of this work.
+:::
